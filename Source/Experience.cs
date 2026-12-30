@@ -3,6 +3,7 @@ using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
 
+[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
 public static class Plan {
     public static double Delay(double roll,double time,int spawn,int late,int min,int max) {
         if(roll<spawn) return 5;
@@ -11,8 +12,68 @@ public static class Plan {
     }
 }
 
-[BepInPlugin("stepin.onlineexperience","SPT Online Experience","0.1.1")]
+[BepInPlugin("stepin.onlineexperience","SPT Online Experience","0.2.0")]
 public sealed class Experience : BepInEx.Unity.IL2CPP.BasePlugin {
+    ConfigEntry<string> fixedName,ammo;
+    public static readonly string[] Names={"ttv_bob_ttv","DouYu_8877","XiaoLong_66","BiliBili_233","HuYa_Lucky8","LaoWang_520","XiaoMing_TV","LongLongPing","ChairDiff","JustOnePixel","PingIsMyAim","TrustMeImBad","OneTapBob","AimByWiFi","EyesDelivery","NoScopeUncle","AltF4Express","LootRefund","TotallyHuman","FreeHeadEyes","OpenAI","ChatGPT","Cloud","evilhuman"};
+    public static readonly string[] Ammo={"M61","M993","M995","SSA AP","Igolnik"};
+    static readonly string[] Ids={"5a6086ea4f39f99cd479502f","5efb0c1bd79ff02a1f5e68d9","59e690b686f7746c9f75e848","601949593ae8f707c4608daa","5c0d5e4486f77478390952fe"};
+    public static string Nick(string s,Random rng){
+        s=(s??"").Trim();
+        if(!string.Equals(s,"Random",StringComparison.OrdinalIgnoreCase) &&
+           System.Text.RegularExpressions.Regex.IsMatch(s,@"^[a-zA-Z0-9_-]{3,15}$"))return s;
+        return Names[rng.Next(Names.Length)];
+    }
+    public static int RoundIndex(string s,Random rng){
+        for(int i=0;i<Ammo.Length;i++)if(string.Equals(Ammo[i],(s??"").Trim(),StringComparison.OrdinalIgnoreCase))return i;
+        return rng.Next(Ammo.Length);
+    }
+    static Type Member(object o,string key){
+        var t=o.GetType();
+        var p=t.GetProperty(key,Flags);
+        if(p!=null && p.CanWrite)return p.PropertyType;
+        var f=t.GetField(key,Flags);
+        return f==null?null:f.FieldType;
+    }
+    static object ItemId(Type t,string id){
+        if(t==typeof(string))return id;
+        var u=Nullable.GetUnderlyingType(t);
+        if(u!=null)return ItemId(u,id);
+        var ctor=t.GetConstructor(new[]{typeof(string)});
+        if(ctor!=null)return ctor.Invoke(new object[]{id});
+        foreach(var m in t.GetMethods(BindingFlags.Static|BindingFlags.Public)){
+            var ps=m.GetParameters();
+            if((m.Name=="op_Implicit"||m.Name=="op_Explicit"||m.Name=="Parse") && m.ReturnType==t && ps.Length==1 && ps[0].ParameterType==typeof(string))
+                return m.Invoke(null,new object[]{id});
+        }
+        if(t.IsGenericType && t.Name.StartsWith("Nullable")){
+            var inner=t.GetGenericArguments()[0];
+            return Activator.CreateInstance(t,new object[]{ItemId(inner,id)});
+        }
+        throw new InvalidOperationException(t.FullName);
+    }
+    static void Optional(object o,string key,object v){
+        try{Set(o,key,v,false);}catch(Exception e){if(Current!=null)Current.Log.LogInfo(key+" skipped: "+e.Message);}
+    }
+    public static string Credit(object player,string nick,int index){
+        var profile=Read(player,"Profile");
+        var stats=Read(profile,"Stats");
+        var eft=Read(stats,"Eft")??Read(profile,"EftStats")??stats;
+        if(eft==null || Member(eft,"Aggressor")==null)eft=Read(player,"StatisticsManager")??Read(player,"Stats");
+        if(eft==null || Member(eft,"Aggressor")==null)return "Aggressor unavailable, profile="+(profile==null?"null":profile.GetType().FullName)+", stats="+(stats==null?"null":stats.GetType().FullName);
+        var a=Activator.CreateInstance(Member(eft,"Aggressor"));
+        Set(a,"Name",nick,true);
+        Optional(a,"MainProfileNickname",nick);
+        Optional(a,"Side","Usec");
+        Optional(a,"Role","pmcUSEC");
+        Optional(a,"ColliderType","Eyes");
+        Optional(a,"Category","Default");
+        Optional(a,"WeaponName",index<2?"M700":index==4?"AK-74M":"M4A1");
+        Optional(a,"AccountId","0");
+        Optional(a,"ProfileId",Guid.NewGuid().ToString("N").Substring(0,24));
+        Set(eft,"Aggressor",a,true);
+        return "Aggressor.Name="+Read(Read(eft,"Aggressor"),"Name");
+    }
     ConfigEntry<bool> enabledMod, test;
     ConfigEntry<int> spawn,late,min,max;
     readonly Random random=new Random();
@@ -35,8 +96,10 @@ public sealed class Experience : BepInEx.Unity.IL2CPP.BasePlugin {
         late=Number("Raid chance",5,0,100,"Additional percent. Total capped at 100.");
         min=Number("Earliest second",120,6,3600,"Earliest random shot.");
         max=Number("Latest second",1200,6,3600,"Latest random shot.");
+        fixedName=Config.Bind("Shooter","Nickname","Random","Random or 3-15 ASCII letters, digits, underscores or hyphens.");
+        ammo=Config.Bind("Shooter","Ammo","Random","Random, M61, M993, M995, SSA AP or Igolnik.");
         Current=this;
-        Log.LogInfo("Online Experience 0.1.1 registered. Dry run = "+test.Value);
+        Log.LogInfo("Online Experience 0.2.0 registered. Dry run = "+test.Value);
         AddComponent<Stepin.OnlineExperience.RaidClock>();
     }
     static Type Find(string name) {
@@ -98,8 +161,15 @@ public sealed class Experience : BepInEx.Unity.IL2CPP.BasePlugin {
         }
         if(due<0 || seconds<due) return;
         due=-1;
+        string nick=Nick(fixedName.Value,random);
+        int idx=RoundIndex(ammo.Value,random);
+        Log.LogInfo("Selected "+nick+" / "+Ammo[idx]+" / "+Ids[idx]);
         if(dry || test.Value) {Log.LogInfo("Dry run: Head, Eyes at "+seconds);return;}
-        Shoot(player);
+        Shoot(player,idx);
+        if(false.Equals(Read(Read(player,"ActiveHealthController"),"IsAlive"))){
+            try { Log.LogInfo(Credit(player,nick,idx)); }
+            catch(Exception e){ Log.LogError("Aggressor failed: "+e); }
+        }else Log.LogInfo("Death not confirmed, skipping aggressor");
         Log.LogInfo("Head, Eyes submitted at "+seconds);
     }
     static void Set(object info,string key,object value,bool required) {
@@ -111,11 +181,12 @@ public sealed class Experience : BepInEx.Unity.IL2CPP.BasePlugin {
             return;
         }
         var type=f!=null?f.FieldType:p.PropertyType;
-        if(type.IsEnum) value=Enum.Parse(type,value.ToString());
+        if(type.IsInstanceOfType(value) || Nullable.GetUnderlyingType(type)==value.GetType()) {}
+        else if(type.IsEnum) value=Enum.Parse(type,value.ToString());
         else value=Convert.ChangeType(value,type);
         if(f!=null) f.SetValue(info,value); else p.SetValue(info,value,null);
     }
-    public static void Shoot(object player) {
+    public static void Shoot(object player,int idx=0) {
         foreach(var m in player.GetType().GetMethods(Flags)) {
             if(m.Name!="ApplyDamageInfo") continue;
             var args=m.GetParameters();
@@ -125,6 +196,12 @@ public sealed class Experience : BepInEx.Unity.IL2CPP.BasePlugin {
             Set(info,"Damage",1000f,true);
             Set(info,"BodyPartColliderType","Eyes",false);
             Set(info,"PenetrationPower",100f,false);
+            try{
+                var t=Member(info,"SourceId");
+                if(t==null)throw new MissingMemberException(info.GetType().FullName,"SourceId");
+                Set(info,"SourceId",ItemId(t,Ids[idx]),true);
+                if(Current!=null)Current.Log.LogInfo("SourceId="+Read(info,"SourceId")+" ("+t.FullName+")");
+            }catch(Exception e){if(Current!=null)Current.Log.LogError("Ammo failed: "+e);}
             m.Invoke(player,new object[]{info,Enum.Parse(args[1].ParameterType,"Head"),Enum.Parse(args[2].ParameterType,"Eyes"),0f});
             return;
         }
